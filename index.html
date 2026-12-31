@@ -12,7 +12,8 @@
       --rose: #fb7185;
       --gold: #fde68a;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    button { touch-action: manipulation; }
     body {
       margin: 0;
       min-height: 100vh;
@@ -32,6 +33,13 @@
       border: 1px solid rgba(255, 255, 255, 0.15);
       box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
       border-radius: 24px;
+    }
+    @media (max-width: 640px) {
+      .glass {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: rgba(15, 23, 42, 0.92);
+      }
     }
     .wrap {
       position: relative;
@@ -144,6 +152,7 @@
       position: absolute;
       top: -28px;
       color: rgba(255, 255, 255, 0.85);
+      will-change: transform;
       animation: snowFall linear infinite;
     }
     @keyframes snowFall {
@@ -170,7 +179,7 @@
     /* Мини-игра */
     .game-arena {
       position: relative;
-      height: 330px;
+      height: clamp(340px, 58vh, 500px);
       border-radius: 20px;
       overflow: hidden;
       background: linear-gradient(180deg, rgba(15, 23, 42, 0.92), rgba(30, 41, 59, 0.88));
@@ -179,13 +188,18 @@
     }
     .falling-item {
       position: absolute;
-      top: -40px;
-      font-size: 30px;
+      top: -70px;
+      font-size: 40px;
+      line-height: 1;
       cursor: pointer;
       user-select: none;
+      -webkit-user-select: none;
       background: transparent;
       border: 0;
-      padding: 0;
+      padding: 16px;
+      margin: 0;
+      will-change: transform;
+      transform: translate3d(0, 0, 0);
     }
 
     /* Финальные титры и снежинка */
@@ -220,14 +234,16 @@
     }
     .falling-snowflake-wrap {
       position: absolute;
-      top: -64px;
-      left: 50%;
-      transform: translateX(-50%);
+      inset: 0;
       z-index: 30;
       display: none;
+      align-items: flex-start;
+      justify-content: center;
+      pointer-events: none;
+      will-change: transform;
     }
     .falling-snowflake-wrap.active {
-      display: block;
+      display: flex;
       animation: flakeDrop 2.4s ease-in forwards;
     }
     .falling-snowflake-btn {
@@ -241,11 +257,12 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
+      pointer-events: auto;
       animation: flakePulse 1.5s ease-in-out infinite;
     }
     @keyframes flakeDrop {
-      0% { top: -64px; transform: translateX(-50%) rotate(0deg); }
-      100% { top: calc(50% - 32px); transform: translateX(-50%) rotate(360deg); }
+      0% { transform: translateY(-64px) rotate(0deg); }
+      100% { transform: translateY(calc(50% - 32px)) rotate(360deg); }
     }
     @keyframes flakePulse {
       0%, 100% { box-shadow: 0 0 22px rgba(125, 211, 252, 0.65); }
@@ -495,6 +512,7 @@
     function playTone(freq, dur, type = 'sine', vol = 0.05) {
       try {
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
         const osc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
         osc.type = type;
@@ -625,7 +643,8 @@
     });
 
     let flakeScore = 0;
-    let gameInterval = null;
+    let gameRaf = null;
+    let gameSpawnTimer = null;
     const gameArena = document.getElementById('gameArena');
     const flakeScoreEl = document.getElementById('flakeScore');
 
@@ -633,43 +652,89 @@
       flakeScore = 0;
       flakeScoreEl.textContent = '0';
       gameArena.innerHTML = '';
-      clearInterval(gameInterval);
-      gameInterval = setInterval(() => {
+      if (gameRaf) cancelAnimationFrame(gameRaf);
+      if (gameSpawnTimer) clearTimeout(gameSpawnTimer);
+
+      const items = [];
+      let arenaH = gameArena.clientHeight;
+      const onResize = () => { arenaH = gameArena.clientHeight; };
+      window.addEventListener('resize', onResize);
+
+      function spawnItem() {
         const isSnow = Math.random() < 0.58;
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'falling-item';
         btn.textContent = isSnow ? '❄️' : (Math.random() < 0.5 ? '❤️' : '⛄');
         btn.style.left = (8 + Math.random() * 82) + '%';
-        const duration = 1700 + Math.random() * 900;
-        const start = performance.now();
-
-        btn.addEventListener('click', () => {
-          if (isSnow) {
-            flakeScore++;
-            flakeScoreEl.textContent = String(flakeScore);
-            playTone(740, 0.08, 'sine', 0.05);
-            if (flakeScore >= 10) {
-              clearInterval(gameInterval);
-              showStep('step-finale');
-            }
-          } else {
-            flakeScore = 0;
-            flakeScoreEl.textContent = '0';
-            playTone(220, 0.16, 'sawtooth', 0.05);
-          }
-          btn.remove();
+        const item = {
+          el: btn,
+          isSnow,
+          duration: 2200 + Math.random() * 1200,
+          start: performance.now(),
+          caught: false
+        };
+        btn.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          catchItem(item);
         });
-
         gameArena.appendChild(btn);
-        function fall(now) {
-          const p = (now - start) / duration;
-          if (p >= 1) { btn.remove(); return; }
-          btn.style.transform = `translateY(${p * 370}px)`;
-          requestAnimationFrame(fall);
+        items.push(item);
+      }
+
+      function catchItem(item) {
+        if (item.caught) return;
+        item.caught = true;
+        const idx = items.indexOf(item);
+        if (idx > -1) items.splice(idx, 1);
+        const el = item.el;
+        el.style.transition = 'transform 0.18s ease-out, opacity 0.18s ease-out';
+        el.style.transform = el.style.transform + ' scale(1.6)';
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 200);
+
+        if (item.isSnow) {
+          flakeScore++;
+          flakeScoreEl.textContent = String(flakeScore);
+          playTone(740, 0.08, 'sine', 0.05);
+          if (flakeScore >= 10) {
+            cancelAnimationFrame(gameRaf);
+            clearTimeout(gameSpawnTimer);
+            window.removeEventListener('resize', onResize);
+            items.forEach(it => it.el.remove());
+            showStep('step-finale');
+          }
+        } else {
+          flakeScore = 0;
+          flakeScoreEl.textContent = '0';
+          playTone(220, 0.16, 'sawtooth', 0.05);
         }
-        requestAnimationFrame(fall);
-      }, 520);
+      }
+
+      function scheduleSpawn() {
+        gameSpawnTimer = setTimeout(() => {
+          spawnItem();
+          scheduleSpawn();
+        }, 420 + Math.random() * 160);
+      }
+
+      function loop(now) {
+        for (let i = items.length - 1; i >= 0; i--) {
+          const item = items[i];
+          const p = (now - item.start) / item.duration;
+          if (p >= 1) {
+            item.el.remove();
+            items.splice(i, 1);
+            continue;
+          }
+          const eased = p * p;
+          item.el.style.transform = `translate3d(0, ${(eased * (arenaH + 90)).toFixed(1)}px, 0)`;
+        }
+        gameRaf = requestAnimationFrame(loop);
+      }
+
+      scheduleSpawn();
+      gameRaf = requestAnimationFrame(loop);
     }
 
     document.getElementById('toGameBtn').addEventListener('click', () => {
